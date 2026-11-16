@@ -28,6 +28,9 @@ go.work.sum
 # env file
 .env
 
+# Local Go build cache for restricted environments
+.cache/
+
 # Editor/IDE
 # .idea/
 # .vscode/
