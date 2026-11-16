@@ -113,7 +113,7 @@ MPEG-2 Video elementary streams following ISO/IEC 13818-2, initially targeting H
 Parse at least these start codes:
 
 | Start code | Meaning |
-|---|---|
+| --- | --- |
 | `00 00 01 B3` | Sequence header |
 | `00 00 01 B5` | Extension header |
 | `00 00 01 B8` | GOP header |
@@ -346,7 +346,7 @@ For writing, prefer one `NewWriter(ctx, io.Writer, streamConfig)` constructor an
 `gompeg` is **format infrastructure only**. `dvsplit` owns camera semantics and user-facing behavior.
 
 | Responsibility | `gompeg` | `dvsplit` |
-|---|---:|---:|
+| --- | ---: | ---: |
 | MPEG-2 sequence/picture/GOP parsing | Yes | No |
 | GOP cut safety | Yes | Consume result |
 | MP2 frame parsing and sample counts | Yes | Consume result |
@@ -455,7 +455,7 @@ Each phase must compile independently and have a demonstrable manual usage examp
 ## 12. Manual acceptance matrix (not an instruction to create tests)
 
 | Input/case | Required result |
-|---|---|
+| --- | --- |
 | Valid HDV MPEG-2 video ES | Parses sequence/pictures/GOPs |
 | Progressive MPEG-2 sequence | Correct picture/frame reporting |
 | Interlaced field pictures | Correct field pairing and conservative cuts |
@@ -513,9 +513,9 @@ Implement only functions with concrete immediate uses in the stated phases. Do n
 
 ## 15. References
 
-- `go-astits/v3` overview: https://pkg.go.dev/github.com/k-danil/go-astits/v3
-- `go-astits/v3/mux` API: https://pkg.go.dev/github.com/k-danil/go-astits/v3/mux
-- `go-astits/v3/demux` API: https://pkg.go.dev/github.com/k-danil/go-astits/v3/demux
+- `go-astits/v3` overview: <https://pkg.go.dev/github.com/k-danil/go-astits/v3>
+- `go-astits/v3/mux` API: <https://pkg.go.dev/github.com/k-danil/go-astits/v3/mux>
+- `go-astits/v3/demux` API: <https://pkg.go.dev/github.com/k-danil/go-astits/v3/demux>
 - MPEG-2 Video: ISO/IEC 13818-2 / ITU-T H.262 (normative syntax reference)
 - MPEG-1 Audio: ISO/IEC 11172-3 (Layer II frame syntax reference)
 
