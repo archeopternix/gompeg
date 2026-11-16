@@ -1,7 +1,7 @@
 # gompeg
 
-A standalone Go library for inspecting compressed MPEG elementary streams.
-Requires Go 1.27 and works with `CGO_ENABLED=0` using only the standard library.
+A standalone Go library for inspecting and copying compressed MPEG elementary
+and transport streams. Requires Go 1.27 and works with `CGO_ENABLED=0`.
 
 The `github.com/archeopternix/gompeg/mpeg2` package provides header inspection,
 GOP assembly, conservative cut classification and lossless range copying
@@ -12,11 +12,16 @@ MPEG-1 Audio Layer II frames with exact sample positions (phase 3). Compressed
 audio is preserved; no audio decoding, PCM encoding or external executable is
 involved. Both packages use only the Go standard library.
 
+The optional `github.com/archeopternix/gompeg/mpegts` package adds single-program
+TS discovery, PES payloads, exact timestamps and compressed-stream muxing (phase
+4). It pins `github.com/k-danil/go-astits/v3` v3.1.3; its only additional runtime
+dependency is `golang.org/x/text` v0.41.0. It uses no external executable.
+
 ## Inspect an MPEG-2 elementary stream
 
 The following library function traverses a real `.m2v` file. MPEG transport
-streams (`.m2t`, `.ts`) and program streams (`.mpg`, `.vob`) must first be
-demultiplexed by the caller; container support is a later phase.
+streams (`.m2t`, `.ts`) can be demultiplexed with `mpegts.NewElementaryReader`.
+Program streams (`.mpg`, `.vob`) remain unsupported.
 
 ```go
 package example
@@ -255,8 +260,7 @@ its final GOP as unknown/incomplete at bare EOF, because the iterator cannot
 distinguish a deliberately copied boundary from truncation. The copy operation
 establishes that boundary against the original source; it adds no end marker.
 
-The MPEG-TS adapter remains phase 4; no transport dependency is added yet. Real
-PAL/NTSC HDV and field-picture capture validation remains outstanding.
+Real PAL/NTSC HDV and field-picture capture validation remains outstanding.
 
 ## Inspect and copy MP2 audio
 
@@ -377,6 +381,206 @@ checks reduce false positives without guaranteeing decodability. Frame parsing
 follows ISO/IEC 11172-3; sample accounting is also described in
 [ITU-R BS.1115-1, Appendix 2](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1115-1-200504-W%21%21PDF-E.pdf).
 
+## Inspect MPEG transport streams
+
+`mpegts.NewReader` does not scan ahead during construction. `Streams()` is empty
+and `Program()` returns false until a current PAT/PMT is read. `Next()` returns
+owned `ProgramEvent`, `PESEvent` and `ClockEvent` values. Every returned byte
+slice, descriptor list, program snapshot and timestamp remains valid across
+subsequent calls. Readers must be closed, including when abandoned early.
+
+```go
+package example
+
+import (
+ "context"
+ "fmt"
+ "io"
+
+ "github.com/archeopternix/gompeg/mpegts"
+)
+
+func DescribeTransport(ctx context.Context, src io.Reader) error {
+ r, err := mpegts.NewReader(ctx, src)
+ if err != nil { return err }
+ defer r.Close()
+ for {
+  p, err := r.Next()
+  if err == io.EOF { return nil }
+  if err != nil { return err }
+  switch p.Kind {
+  case mpegts.ProgramEvent:
+   fmt.Printf("program=%d PMT=0x%x PCR=0x%x streams=%+v\n",
+    p.Program.Number, p.Program.PMTPID, p.Program.PCRPID, p.Program.Streams)
+  case mpegts.ClockEvent:
+   fmt.Printf("PCR PID=0x%x offset=%d ticks27MHz=%d\n",
+    p.PID, p.FirstOffset, *p.PCR27MHz)
+  case mpegts.PESEvent:
+   fmt.Printf("PES PID=0x%x streamID=0x%x first=%d last=%d payload=%d EOF-unbounded=%t\n",
+    p.PID, p.StreamID, p.FirstOffset, p.LastOffset, len(p.Data), p.EOFUnbounded)
+   if p.PTS90k != nil { fmt.Printf("PTS90k=%d\n", *p.PTS90k) }
+   if p.DTS90k != nil { fmt.Printf("DTS90k=%d\n", *p.DTS90k) }
+  }
+ }
+}
+```
+
+The reader supports one current program and single-section PAT/PMT tables. PMT
+changes yield new snapshots; changes to program mapping or PCR PID require
+opening a new reader. PSI descriptors are exposed as tag/length/body bytes.
+`Packet.Header` is a normalized serialized PES header, not the original header
+bytes: optional-header stuffing and video length representation can change.
+`Data` preserves every PES elementary-payload byte, including private PES data.
+
+PCR is exposed even on adaptation-only packets. PTS/DTS use a shared program
+epoch, anchored to PCR when available, with per-PID fallback. Rollover uses the
+nearest epoch and integer ticks; reordered PTS may go backwards. Consecutive
+timestamps must be less than half a 33-bit cycle apart (about 13.26 hours), or
+the epoch cannot be resolved. Explicit discontinuities, backward PCR, transport
+errors, scrambling, continuity damage and malformed input return terminal errors.
+There is no implicit resynchronization policy that discards damaged bytes.
+
+`FirstOffset`/`LastOffset` are `int64` TS packet positions. PES events arrive
+when reassembly completes, preserving order within each PID. Clock events occur
+as packets are observed; a later clock can appear before an earlier PES finishes.
+**Do not pass reader events directly to the writer as an output schedule.**
+`Remux` below retains the original transport order and clock placement.
+
+A final length-zero video PES is exposed with `EOFUnbounded` true. That flag
+means the source ended without a following PES delimiter, not proof of damaged
+media. Bounded short PES and partial TS packets are errors. MPEG-2 slice contents
+remain opaque, so transport parsing cannot prove the final picture is complete.
+
+The dependency detects 188-, 192- and 204-byte packets. Only 188-byte whole-stream
+remux is enabled; M2TS arrival prefixes and RS parity are not regenerated or
+validated. Program streams, multiple programs, private sections, encrypted
+streams and discontinuity recovery are outside this adapter's current scope.
+
+### Elementary units spanning PES
+
+`mpegts.NewElementaryReader(ctx, src, pid)` implements `io.ReadCloser`, joining
+one declared PID's payloads without inserting EOF between PES packets. Pass it
+to `mpeg2.NewGOPReader` or `mp2.NewReader` and close it afterwards. Each PID needs
+its own source pass. All other transport data is still inspected for errors.
+Elementary offsets count joined payload bytes, rather than container offsets;
+the PES events retain the corresponding transport spans and timestamps.
+
+### Preserve a whole transport stream
+
+```go
+package example
+
+import (
+ "context"
+ "io"
+ "os"
+
+ "github.com/archeopternix/gompeg/mpegts"
+)
+
+// src must remain unchanged; dst must be a separate destination.
+func RemuxTransport(ctx context.Context, src *os.File, dst io.Writer) (int64, error) {
+ info, err := src.Stat()
+ if err != nil { return 0, err }
+ return mpegts.Remux(ctx, dst, src, info.Size())
+}
+```
+
+`Remux` makes a bounded validation pass before writing, then uses the dependency's
+packet passthrough. The result preserves the complete 188-byte input, including
+PAT/PMT identifiers, program/ES descriptors, PCR placement, optional PES headers,
+null packets, private PES payloads and private adaptation data. It neither selects
+PIDs nor rewrites timestamps. This preserves the source's timing and existing
+decode dependencies; it does not establish an independently playable scene cut.
+
+Validation requires a stable single program, PCR and supported media types:
+MPEG-2 video (`0x02`), MPEG-1 audio (`0x03`, verified as Layer II), private PES
+(`0x06`) and explicitly opaque user-private types (`0x80` and above). It runs the
+existing elementary parsers continuously across PES fragments, rejecting parsed
+syntax errors, truncated MP2 frames and unpaired video fields. Opaque private
+payloads, audio CRC correctness and video slice integrity are not validated.
+An unbounded final video PES and bare-EOF picture uncertainty are retained as
+source limitations. Known transport/media errors write zero bytes during
+preflight; later I/O failures can leave partial output and return the exact count.
+
+### Create a deliberate PES mux
+
+`NewWriter(ctx, dst, WriterConfig{Streams: ..., PCRPID: ...})` creates program 1,
+TSID 0 and PMT PID `0x1000`, as fixed by the pinned mux API. It preserves supplied
+ES descriptors. There is no program-descriptor setter in that dependency; use
+whole-stream `Remux` when existing program-level metadata must be retained.
+Reserved/duplicate PIDs, unsupported stream types, oversized PMTs and malformed
+descriptor lists are rejected before writing.
+
+`Write(Packet)` accepts PES and clock events in a caller-established output
+schedule. Provide explicit stream IDs and PTS/DTS in 90 kHz ticks; continuation
+PES fragments may omit timestamps after the first media PTS. Provide PCR in
+27 MHz ticks on the configured PCR PID, either with a PES or as an adaptation-only
+clock event. PCR must be nondecreasing, with at most 100 ms between supplied
+samples. The caller owns interleaving, clock placement and pacing within large
+PES units; this adapter is not a constant-bitrate scheduler or decoder/VBV model.
+It never derives PCR from a presentation timestamp, rounds per-frame timing,
+re-encodes essence, or manufactures video headers. Negative/unwrapped timestamps
+are reduced modulo the wire clock only during serialization.
+
+The writer incrementally validates MPEG-2 GOPs and MP2 frames across PES
+boundaries. A standalone video start must be structurally safe. `Close()` must
+succeed before the output is considered complete; a video tail needs a verified
+boundary, normally an existing sequence end. Unsafe/unknown starts and incomplete
+tails return errors, potentially after earlier output was written. PES CRC chains
+and scrambling are rejected for deliberate muxing. `BytesWritten()` includes
+partial writes; short writes become `io.ErrShortWrite`.
+
+For copying a complete independent GOP from a seekable elementary source,
+`WriteGOP` reuses `mpeg2.CopyGOP` to verify the actual source boundaries and safety.
+This also permits an existing final GOP boundary without adding a sequence end:
+
+```go
+package example
+
+import (
+ "context"
+ "io"
+
+ "github.com/archeopternix/gompeg/mpeg2"
+ "github.com/archeopternix/gompeg/mpegts"
+)
+
+// The caller supplies the actual timestamps and PCR for its output schedule.
+func MuxIndependentGOP(ctx context.Context, dst io.Writer, src io.ReaderAt,
+ g mpeg2.GOP, pts90k, dts90k, pcr27MHz int64) error {
+ w, err := mpegts.NewWriter(ctx, dst, mpegts.WriterConfig{
+  Streams: []mpegts.Stream{{PID: 0x101, StreamType: 0x02}},
+  PCRPID: 0x101,
+ })
+ if err != nil { return err }
+ defer w.Close()
+ if err = w.WriteGOP(src, g, mpegts.Packet{
+  PID: 0x101, StreamID: 0xe0,
+  PTS90k: &pts90k, DTS90k: &dts90k, PCR27MHz: &pcr27MHz,
+ }); err != nil { return err }
+ return w.Close()
+}
+```
+
+`WriteGOP` retains at most 16 MiB of compressed data, validates against the
+unchanged source, and ignores the caller's safety claims. An ordinary later
+`Write` invalidates the final-boundary proof. This is a structural copy guarantee
+for supported syntax, with the same slice-integrity limits as `mpeg2.CopyGOP`.
+It does not implement arbitrary HDV scene selection or audio alignment.
+
+Transport unit accumulation is capped at 16 MiB per PES PID and 64 KiB per PSI
+PID, with at most 32 declared streams and 36 distinct observed PIDs per reader.
+Buffers use the dependency's bounded pool classes; aggregate memory can therefore
+approach these per-PID limits multiplied by the PID count. Elementary validation
+retains bounded parser buffers and GOP metadata. There is no file-sized buffer
+or unbounded event queue. Retaining returned data adds caller-owned memory.
+
+Readers, elementary readers and writers must be closed. They do not close input
+or output, and writers do not flush caller-provided buffering. Context cancellation
+is checked between reads/writes; it cannot interrupt a blocked caller-owned I/O
+operation. Callers must provide deadlines or close their own blocked I/O.
+
 ## Development
 
 ```powershell
@@ -426,5 +630,26 @@ or decoder conformance; those remain validation gaps, not verified coverage.
 Header syntax follows [ITU-T H.262](https://www.itu.int/rec/T-REC-H.262), clauses
 6.2 and 6.3. The phase scope and later work are described in
 [the implementation specification](gompeg_codex_specification.md).
+
+Phase 4 manual acceptance muxed ten existing 48 kHz MP2 frames into twenty PES
+fragments (splitting each frame at byte 200), plus ten private PES units and twenty
+PCR samples, including adaptation-only PCR. Extraction returned ten frames and
+5,760 unchanged audio bytes; PTS crossed `2^33` and remained continuous in the
+reader. ES descriptors and private payload hashes were retained. Whole-stream
+remux reproduced all 13,536 transport bytes with identical SHA-256 hashes.
+Manual calls also confirmed continuity-gap rejection before output, an
+unexpected-EOF error for a partial TS packet, early-close/cancellation cleanup,
+and `io.ErrShortWrite` with the exact 13-byte partial-output count. Wrapping the
+same TS packets in 192/204-byte periods retained the extracted payload hashes;
+this checks detection, not real M2TS arrival timing or Reed-Solomon parity.
+
+The previously verified first GOP of `detect.m2v` (79,989 bytes, 18 pictures) was
+also muxed with `WriteGOP`, with PTS/DTS and PCR, then demuxed with the original
+payload hash. Whole-stream remux retained the resulting 82,156 bytes. No sequence
+end was synthesized; the demuxer honestly flags its final unbounded PES at EOF.
+These are manual invocations using existing compressed samples, not automated
+test cases or camera-native HDV validation. Phase 4's representative camera-native
+`.m2t` acceptance run remains outstanding. Broader PAL/NTSC audio synchronization,
+camera metadata semantics and multi-gigabyte validation remain phase 5 work.
 
 Licensed under the [MIT License](LICENSE).
