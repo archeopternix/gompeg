@@ -3,14 +3,15 @@
 A standalone Go library for inspecting compressed MPEG elementary streams.
 Requires Go 1.27 and works with `CGO_ENABLED=0` using only the standard library.
 
-Phase 1 implements MPEG-2 video header inspection in
-`github.com/archeopternix/gompeg/mpeg2`. It does not decode or encode video.
+The `github.com/archeopternix/gompeg/mpeg2` package provides header inspection,
+GOP assembly, conservative cut classification and lossless range copying
+(implementation phases 1 and 2). It does not decode or encode video.
 
 ## Inspect an MPEG-2 elementary stream
 
 The following library function traverses a real `.m2v` file. MPEG transport
 streams (`.m2t`, `.ts`) and program streams (`.mpg`, `.vob`) must first be
-demultiplexed by the caller; container support is outside phase 1.
+demultiplexed by the caller; container support is a later phase.
 
 ```go
 package example
@@ -95,7 +96,7 @@ func DescribeVideo(path string) error {
 
 ## Supported syntax and limits
 
-Phase 1 supports non-scalable MPEG-2 Main profile and Simple profile with 4:2:0
+The header parser supports non-scalable MPEG-2 Main profile and Simple profile with 4:2:0
 chroma, including progressive sequences, interlaced frame pictures and field
 picture metadata. It reads optional sequence quantiser matrices and variable
 picture extra information without retaining them. Required sequence and picture
@@ -116,11 +117,142 @@ picture completeness or independent decodability. A final sequence-end code is
 optional for traversal. Opaque payload truncation cannot be detected without
 parsing that payload. No real HDV capture has yet been validated.
 
-GOP assembly, field pairing, cut-safety classification and copying belong to
-phase 2. The selected copying design is a bounded `io.ReaderAt` range helper using
-`io.NewSectionReader`; it is not implemented in phase 1. An I-picture or a closed
-GOP flag does not establish a safe cut. MP2 audio and MPEG-TS adapters are later
-phases; no transport dependency is added yet.
+## Inspect and copy GOPs
+
+Use a separate `GOPReader` for GOP iteration. It owns a header iterator so header
+iteration and GOP iteration cannot accidentally consume each other's data.
+
+```go
+package example
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/archeopternix/gompeg/mpeg2"
+)
+
+func DescribeGOPs(src io.Reader) error {
+	r := mpeg2.NewGOPReader(src)
+	for {
+		g, err := r.NextGOP()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Printf("GOP at %d, bytes=%d pictures=%d complete=%t safety=%s: %s\n",
+			g.Offset, g.Size, len(g.Pictures), g.Complete, g.Safety, g.SafetyReason)
+		if g.OrderKnown {
+			fmt.Printf("picture indices in display order: %v\n", g.DisplayOrder)
+		}
+	}
+}
+
+// src must be an unchanged file; dst must be a separate destination.
+// This example selects the first independently copyable GOP in the file.
+func CopyFirstIndependentGOP(src *os.File, dst io.Writer) (int64, error) {
+	info, err := src.Stat()
+	if err != nil {
+		return 0, err
+	}
+	r := mpeg2.NewGOPReader(io.NewSectionReader(src, 0, info.Size()))
+	for {
+		g, err := r.NextGOP()
+		if errors.Is(err, io.EOF) {
+			return 0, fmt.Errorf("no verified independent GOP found")
+		}
+		if err != nil {
+			return 0, err
+		}
+		if g.Safety == mpeg2.CutSafe {
+			return mpeg2.CopyGOP(dst, src, g)
+		}
+	}
+}
+```
+
+`GOP.Offset`/`Size` include leading sequence headers, extensions and user data,
+the GOP header if present, and all picture bytes. A terminating sequence-end code
+also belongs to that range. `HeaderOffset` identifies the actual GOP header;
+it is -1 and `Header` is nil for pictures preceding the first GOP header. No
+missing header is synthesized. A new sequence header starts the next group.
+`Sequence` is the configuration for that group; `HasSequenceHeader` distinguishes
+configuration in the range from configuration inherited from an earlier group.
+`GOPReader.Sequence()` describes the last returned GOP, unaffected by lookahead.
+
+Pictures are stored in coded order with complete structural byte ranges, coding
+extensions, slice counts and `PairIndex` links for paired field pictures. Frame
+pictures and unpaired fields use -1. Fields must be adjacent, opposite in parity,
+have matching temporal references and compatible coding types. Ambiguous pairs
+are reported as incomplete/unknown. `DisplayOrder` indexes the pictures in display
+order and keeps the two fields in coded order. It is only populated when
+`OrderKnown` is true: a GOP header establishes the origin and temporal references
+are unique, contiguous from zero, and do not wrap. Low-delay/big-picture ordering
+is left unknown. No timestamps or decoded frames are synthesized.
+
+The iterator buffers metadata for at most `MaxGOPPictures` (4096 coded pictures,
+including separate fields), plus the fixed I/O buffer. It never buffers GOP
+payloads. Exceeding the cap, missing picture coding extensions or slice payloads,
+and header-only groups return terminal errors. Returned metadata is owned and can
+be retained or modified without changing the iterator.
+
+### Structural cut safety
+
+`Safety` is `CutUnknown`, `CutUnsafe` or `CutSafe`, with a `SafetyReason`.
+`CutSafe` means structural independence for supported, conforming syntax. It is
+not a full slice-integrity, VBV-conformance or playback guarantee for damaged
+media. The parser does not decode or validate macroblock payloads.
+
+| Case | Result |
+|---|---|
+| No sequence header/extension in the selected range | Unsafe for standalone copying |
+| Bare EOF after the last slice | Unknown and incomplete: truncation cannot be excluded |
+| Missing or ambiguous field partner | Unknown and incomplete |
+| Leading B-pictures before two internal reference frames | Unknown, even if `closed_gop` is set |
+| Initial I/P field pair, broken-link flag, unknown extension semantics or ambiguous ordering | Unknown |
+| Complete configuration, confirmed boundary, intra-coded first frame (or I/I pair), all possible references internal | Safe under the supported structural model |
+
+An I-picture or closed-GOP flag alone never proves safety. Non-leading B-pictures
+are accepted only when their two reference frames are already in the range and
+their temporal references lie between those frames. Open-GOP flags are preserved;
+a flag alone neither establishes nor disproves actual reference containment.
+Known display, quantisation and copyright extensions are retained in the copied
+range without claiming to validate their payloads. Other opaque extensions make
+classification unknown.
+
+`Complete` requires an explicit next sequence/GOP boundary or a sequence end,
+picture coding extensions, slice payloads and complete field pairs. It is separate
+from safety: a structurally complete group can still depend on earlier data.
+Slice truncation inside otherwise delimited data remains outside validation.
+
+### Copying contract
+
+`CopyGOP(io.Writer, io.ReaderAt, GOP)` re-reads the requested range, validates that
+it is exactly one structurally safe GOP and checks the actual following boundary
+when necessary. Only `Offset` and `Size` are taken from the caller's descriptor;
+changing its safety fields cannot bypass validation. Invalid ranges, overflow,
+short input and unsafe/unknown cuts fail before any output is written.
+
+Copying uses `io.NewSectionReader` and bounded `io.Copy`, preserves every selected
+byte, and reports bytes written even on write failure. The source must remain
+unchanged during validation and copying, and must not overlap the destination.
+An I/O failure can leave partial output; the caller owns cleanup. No sequence
+headers or sequence-end codes are added, no fields or B-pictures are discarded,
+and no raw unvalidated range-copy operation is exported. Non-seekable streams can
+be inspected but require the caller to retain/spool their data for later copying.
+
+A copied file may end without a sequence-end code. Reopening it then reports
+its final GOP as unknown/incomplete at bare EOF, because the iterator cannot
+distinguish a deliberately copied boundary from truncation. The copy operation
+establishes that boundary against the original source; it adds no end marker.
+
+MP2 audio and MPEG-TS adapters remain later phases; no transport dependency is
+added in phase 2. Real PAL/NTSC HDV and field-picture capture validation remains
+outstanding.
 
 ## Development
 
@@ -140,6 +272,16 @@ The README example was manually run on the public
 (4,194,304 bytes): 480x480 at 30000/1001 fps, 27 GOP headers and 471 picture
 headers with coding extensions. This verifies header traversal, not complete
 picture validity or HDV compatibility. The sample is not included in the module.
+
+Phase 2 manual traversal of that sample produced 27 groups with 471 pictures:
+one structurally safe group, 25 groups unknown because of leading B-pictures,
+and one final group unknown/incomplete at EOF. The first group (offset 0,
+79,989 bytes, 18 pictures) was copied and compared byte-for-byte with the source
+range using `fc /B`; there were no differences, and the copy's headers were
+traversed again. Manual calls also confirmed zero bytes written for a caller
+descriptor falsely marked safe, a shortened range, a picture-only range, an
+out-of-file range and overflowing offset arithmetic. These checks do not cover
+real field-picture captures or establish decoder conformance.
 
 Header syntax follows [ITU-T H.262](https://www.itu.int/rec/T-REC-H.262), clauses
 6.2 and 6.3. The phase scope and later work are described in

@@ -84,6 +84,8 @@ type GOPReader struct {
 	boundaryAtEOF bool // private: CopyGOP verified a following source boundary
 }
 
+// NewGOPReader constructs a GOP iterator over an elementary video stream.
+// Use a separate Reader if header iteration is also needed.
 func NewGOPReader(src io.Reader) *GOPReader {
 	return &GOPReader{headers: NewReader(src)}
 }
@@ -317,11 +319,11 @@ func displayOrder(frames []codedFrame, eligible bool) ([]int, bool) {
 }
 
 func classifyGOP(g GOP, frames []codedFrame, boundary bool, pairReason string, unknownExtension bool) (CutSafety, string) {
-	if !boundary {
-		return CutUnknown, "bare EOF does not establish the final picture boundary"
-	}
 	if pairReason != "" {
 		return CutUnknown, pairReason
+	}
+	if !boundary {
+		return CutUnknown, "bare EOF does not establish the final picture boundary"
 	}
 	if !g.HasSequenceHeader {
 		return CutUnsafe, "range lacks its own sequence header and extension"

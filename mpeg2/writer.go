@@ -23,16 +23,27 @@ func CopyGOP(dst io.Writer, src io.ReaderAt, g GOP) (int64, error) {
 		return 0, fmt.Errorf("mpeg2: invalid GOP range offset=%d length=%d", g.Offset, g.Size)
 	}
 	end := g.Offset + g.Size
+	var last [1]byte
+	n, err := src.ReadAt(last[:], end-1)
+	if err == io.EOF || (err == nil && n != len(last)) {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return 0, fmt.Errorf("mpeg2: requested GOP range ends beyond readable input at offset %d: %w", end, err)
+	}
 	// A range delimited by a following sequence/GOP prefix is complete even
 	// though a section reader ends at that boundary. Verify the actual source
 	// prefix; never mistake an arbitrary caller-imposed EOF for a boundary.
 	var next [4]byte
-	n, err := src.ReadAt(next[:], end)
-	if err != nil && err != io.EOF {
-		return 0, fmt.Errorf("mpeg2: reading GOP boundary at offset %d: %w", end, err)
+	boundary := false
+	if end <= math.MaxInt64-int64(len(next)) {
+		n, err = src.ReadAt(next[:], end)
+		if err != nil && err != io.EOF {
+			return 0, fmt.Errorf("mpeg2: reading GOP boundary at offset %d: %w", end, err)
+		}
+		boundary = n == len(next) && next[0] == 0 && next[1] == 0 && next[2] == 1 &&
+			(StartCode(next[3]) == CodeSequence || StartCode(next[3]) == CodeGOP)
 	}
-	boundary := n == len(next) && next[0] == 0 && next[1] == 0 && next[2] == 1 &&
-		(StartCode(next[3]) == CodeSequence || StartCode(next[3]) == CodeGOP)
 	r := NewGOPReader(io.NewSectionReader(src, g.Offset, g.Size))
 	r.boundaryAtEOF = boundary
 	checked, err := r.NextGOP()
