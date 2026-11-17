@@ -280,6 +280,40 @@ Supply explicit PTS/DTS, PCR, interleaving and pacing. `WriteGOP` copies a verif
 independent GOP from a seekable elementary source. See the `mpegts` package
 documentation for clock, start/end and descriptor requirements.
 
+## Testing
+
+The local-file reader test suite is planned and is not implemented yet. There
+are currently no automated tests. Validate the existing code with:
+
+```powershell
+$env:CGO_ENABLED = "0"
+go fmt ./...
+go build ./...
+go vet ./...
+```
+
+Once the suite is implemented, place local media in `test/` at the repository
+root, including subfolders. The planned coverage includes DV25 AVI, MPEG transport
+streams, MPEG-2 elementary video, raw DV and MP2 audio. Files will be read without
+modifying them, with a separate result for each file. Reading checks establish
+structural behavior, not decoding or playback correctness.
+
+Run the planned suite from the repository root:
+
+```powershell
+$env:CGO_ENABLED = "0"
+go test -v -count=1 -timeout 30m ./test
+```
+
+Use `-count=1` to rerun against the current local files instead of cached results.
+Increase `-timeout` for a larger collection. To select a file by its subtest name:
+
+```powershell
+go test -v -count=1 -timeout 30m ./test -run 'TestReadLocalFiles/clip'
+```
+
+These `./test` commands require the suite to be implemented first.
+
 ## Operational limits
 
 - Returned metadata and bytes are owned and remain valid across reads.
