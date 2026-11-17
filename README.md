@@ -1,7 +1,7 @@
 # gompeg
 
-Go library for inspecting and copying compressed MPEG-2 video, MPEG-1 Layer II
-audio and MPEG transport streams. Media bytes are preserved without decoding,
+Go library for inspecting and copying MPEG-2 video, MPEG-1 Layer II audio,
+MPEG transport streams and DV25 AVI. Media bytes are preserved without decoding,
 encoding or external executables. Requires Go 1.27; supports `CGO_ENABLED=0`.
 
 ```sh
@@ -15,10 +15,59 @@ Import the packages you need:
 | [`mpeg2`](https://pkg.go.dev/github.com/archeopternix/gompeg/mpeg2) | Inspect video headers/GOPs and copy structurally independent GOPs |
 | [`mp2`](https://pkg.go.dev/github.com/archeopternix/gompeg/mp2) | Read and copy complete audio frames with exact sample positions |
 | [`mpegts`](https://pkg.go.dev/github.com/archeopternix/gompeg/mpegts) | Discover streams, extract PES payloads, preserve whole TS files or mux supplied PES |
+| [`dv`](https://pkg.go.dev/github.com/archeopternix/gompeg/dv) | Inspect complete native DV25 frame structure and profiles |
+| [`avi`](https://pkg.go.dev/github.com/archeopternix/gompeg/avi) | Read and write DV25 Type-1/Type-2 classic/OpenDML AVI with separate PCM audio |
 
-`mpeg2` and `mp2` use only the standard library. `mpegts` uses the pinned pure-Go
+`mpeg2`, `mp2`, and `dv` use only the standard library; `avi` also imports `dv`.
+`mpegts` uses the pinned pure-Go
 `github.com/k-danil/go-astits/v3` dependency. Detailed API contracts are in the
 package documentation and source comments.
+
+## Read and write DV25 AVI
+
+`avi.NewReader(ctx, src, size)` accepts a stable `io.ReaderAt`. `Next()` returns
+owned DV frames or sample-aligned PCM spans. Read through clean EOF and check
+`Inspection()` for complete source validation, index status and metadata
+diagnostics. Take `Header()` after that pass to include trailing INFO metadata.
+
+For a separate, empty `io.WriteSeeker` destination:
+
+```go
+w, err := avi.NewWriter(ctx, dst, avi.WriterConfig{Header: header})
+if err != nil {
+	return err
+}
+defer w.Close()
+
+// r is a fresh reader over the unchanged source after successful preflight.
+for {
+	p, err := r.Next()
+	if errors.Is(err, io.EOF) {
+		return w.Close()
+	}
+	if err != nil {
+		return err
+	}
+	if err := w.Write(p); err != nil {
+		return err
+	}
+}
+```
+
+Import `github.com/archeopternix/gompeg/avi`, `io`, and `errors` for this snippet.
+The default `Auto` mode writes classic AVI and promotes to OpenDML on rollover;
+`Classic` and `OpenDML` can be selected explicitly. Successful `Close()` is
+required to finalize headers and indexes. It does not close or flush `dst`.
+
+`avi.PCMRange` maps frame selections to consistent sample boundaries after source
+inspection. Select complete DV frames and PCM sample blocks, preserving order;
+Type-2 separate audio is additional to the audio already embedded in native DV.
+`dv.InspectFrame(data)` checks one complete DV frame without changing its bytes.
+
+Only DV25 DVSD and PCM/extensible PCM are supported. Recognized metadata is
+preserved; unknown ancillary chunks produce diagnostics. Copying regenerates
+container structure and does not guarantee identical AVI files or playback.
+See the package documentation for resource, timing and I/O requirements.
 
 ## Inspect and copy video
 
