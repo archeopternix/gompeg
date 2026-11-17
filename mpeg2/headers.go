@@ -1,5 +1,3 @@
-// Package mpeg2 inspects compressed MPEG-2 video elementary streams and copies
-// structurally independent GOP ranges. It does not decode or encode video.
 package mpeg2
 
 import "fmt"

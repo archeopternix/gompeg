@@ -45,6 +45,9 @@ type Writer struct {
 	closed     bool
 }
 
+// NewWriter validates a single-program configuration without writing output.
+// Supply an intentional PES/clock schedule and check Close for tail validation.
+// The caller owns dst, including flushing and partial-output cleanup.
 func NewWriter(ctx context.Context, dst io.Writer, config WriterConfig) (*Writer, error) {
 	if ctx == nil || dst == nil {
 		return nil, fmt.Errorf("mpegts: context and destination are required")
@@ -193,7 +196,8 @@ func (w *Writer) Write(p Packet) error {
 // ReaderAt source using mpeg2.CopyGOP, then muxes its exact bytes as one PES.
 // p supplies PID, stream ID, timestamps and optional PCR; its Data must be empty.
 // This establishes a real source boundary even when the GOP contains no sequence
-// end. An ordinary subsequent Write invalidates that final-boundary proof.
+// end. An ordinary subsequent video Write on the same PID invalidates that
+// final-boundary proof; audio and clock events do not.
 // It buffers at most MaxPESSize compressed bytes, never the whole source file.
 func (w *Writer) WriteGOP(src io.ReaderAt, g mpeg2.GOP, p Packet) error {
 	if w.err != nil {

@@ -1,6 +1,3 @@
-// Package mpegts inspects and copies compressed MPEG transport streams using
-// go-astits/v3. It neither decodes nor encodes media. Readers and writers are
-// sequential, are not concurrency-safe, and never close caller-owned I/O.
 package mpegts
 
 import (
@@ -45,8 +42,10 @@ const (
 
 // Packet is an owned event. PES data is an elementary fragment, not necessarily
 // a whole picture, GOP or audio frame. Header contains a serialized PES header
-// for inspection; it excludes Data. EOFUnbounded marks an unbounded video PES
-// ending at EOF, whose media completeness cannot be established by transport.
+// for inspection; it excludes Data and normalizes stuffing/length representation.
+// It is not a byte-for-byte copy of the original PES header.
+// EOFUnbounded marks an unbounded video PES ending at EOF, whose media
+// completeness cannot be established by transport.
 //
 // Clock events retain every PCR, including adaptation-only packets. Their
 // offsets are TS packet starts. PES events arrive in assembly-completion order;

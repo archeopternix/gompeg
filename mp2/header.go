@@ -1,5 +1,3 @@
-// Package mp2 inspects and copies compressed MPEG-1 Audio Layer II frames.
-// It does not decode audio, encode PCM, or verify compressed payloads or CRCs.
 package mp2
 
 import (

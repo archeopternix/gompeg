@@ -51,6 +51,8 @@ type Reader struct {
 	seenPIDs    map[uint16]bool
 }
 
+// NewReader constructs a transport iterator without reading src. Close the
+// reader even after early termination; src remains owned by the caller.
 func NewReader(ctx context.Context, src io.Reader) (*Reader, error) {
 	if ctx == nil || src == nil {
 		return nil, fmt.Errorf("mpegts: context and source are required")
@@ -132,8 +134,14 @@ func NewReader(ctx context.Context, src io.Reader) (*Reader, error) {
 // Program returns an owned current snapshot. Lookahead may discover tables
 // before an earlier PES completes, so consumers must handle ProgramEvent.
 func (r *Reader) Program() (Program, bool) { return cloneProgram(r.program), r.haveProgram }
-func (r *Reader) Streams() []Stream        { return cloneProgram(r.program).Streams }
 
+// Streams returns an owned stream list, empty before discovery. Use ProgramEvent
+// snapshots when associating metadata with individual PES events.
+func (r *Reader) Streams() []Stream { return cloneProgram(r.program).Streams }
+
+// Next returns an owned program, PES or clock event in observation/completion
+// order. This order is not a writer schedule. Exhaustion returns io.EOF;
+// malformed input and source errors are terminal and retain their cause.
 func (r *Reader) Next() (Packet, error) {
 	if r.err != nil {
 		return Packet{}, r.err
@@ -158,6 +166,8 @@ func (r *Reader) Next() (Packet, error) {
 	return p, nil
 }
 
+// Close releases suspended parsing and dependency buffers without closing src.
+// Repeated calls are harmless.
 func (r *Reader) Close() error {
 	if !r.closed {
 		r.closed = true
@@ -385,6 +395,9 @@ type ElementaryReader struct {
 	err       error
 }
 
+// NewElementaryReader constructs a payload reader for one PID, validated against
+// the discovered PMT. It does not read ahead or close src. Offsets observed by
+// an elementary parser count joined payload bytes rather than transport bytes.
 func NewElementaryReader(ctx context.Context, src io.Reader, pid uint16) (*ElementaryReader, error) {
 	if pid < 0x20 || pid >= ts.PIDNull {
 		return nil, fmt.Errorf("mpegts: invalid elementary PID 0x%x", pid)
@@ -396,6 +409,8 @@ func NewElementaryReader(ctx context.Context, src io.Reader, pid uint16) (*Eleme
 	return &ElementaryReader{transport: r, pid: pid}, nil
 }
 
+// Read joins selected PES payloads, inspecting other transport data for errors.
+// No boundary EOF is inserted between PES units. Errors are terminal.
 func (r *ElementaryReader) Read(dst []byte) (int, error) {
 	if len(dst) == 0 {
 		return 0, nil
@@ -432,6 +447,8 @@ func (r *ElementaryReader) Read(dst []byte) (int, error) {
 	return n, nil
 }
 
+// Close discards pending payload and closes the transport iterator, leaving src
+// open. Subsequent reads return EOF unless an earlier error is stored.
 func (r *ElementaryReader) Close() error {
 	r.done = true
 	r.data = nil
