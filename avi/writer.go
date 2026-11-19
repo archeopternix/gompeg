@@ -46,6 +46,25 @@ type Writer struct {
 	firstFrames                                    uint32
 }
 
+// ValidateWriterConfig checks the header and container mode accepted by
+// NewWriter without requiring a destination or writing output. Packet and
+// finalization checks are performed by Writer.
+func ValidateWriterConfig(config WriterConfig) error {
+	_, err := validateWriterConfig(config)
+	return err
+}
+
+func validateWriterConfig(config WriterConfig) (layout, error) {
+	if config.Mode > OpenDML {
+		return layout{}, fmt.Errorf("avi: invalid container mode")
+	}
+	l, err := validateHeader(config.Header, true)
+	if err != nil {
+		return layout{}, fmt.Errorf("avi: %w", err)
+	}
+	return l, nil
+}
+
 // NewWriter validates and copies configuration without writing. dst must be
 // empty, positioned at zero, support seeking, and not overlap the source. The
 // caller owns partial-output cleanup, buffering, syncing and file publication.
@@ -56,12 +75,9 @@ func NewWriter(ctx context.Context, dst io.WriteSeeker, config WriterConfig) (*W
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if config.Mode > OpenDML {
-		return nil, fmt.Errorf("avi: invalid container mode")
-	}
-	l, err := validateHeader(config.Header, true)
+	l, err := validateWriterConfig(config)
 	if err != nil {
-		return nil, fmt.Errorf("avi: %w", err)
+		return nil, err
 	}
 	pos, err := dst.Seek(0, io.SeekCurrent)
 	if err != nil {

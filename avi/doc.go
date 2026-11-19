@@ -63,6 +63,8 @@
 //
 // # Writing and timing
 //
+// ValidateWriterConfig checks the header and container mode without destination
+// I/O. Use the reader's final Header snapshot when preflighting a rewrite.
 // NewWriter validates and copies WriterConfig before writing. Its io.WriteSeeker
 // must be empty and positioned at zero; existing output is never truncated.
 // Write validates the complete DV frame or PCM block alignment, configured stream
