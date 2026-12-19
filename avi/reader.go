@@ -371,8 +371,12 @@ func (r *Reader) finish() error {
 		if r.counts[i] != int64(u32(s.Header[32:])) {
 			return fmt.Errorf("avi: stream %d declared sample count differs from traversal", i)
 		}
-		if _, err := sampleRounding(r.counts[v], r.counts[i], r.l.pcm[i].rate, video.Rate, video.Scale); err != nil {
+		_, delta, err := pcmTiming(r.counts[v], r.counts[i], r.l.pcm[i].rate, video.Rate, video.Scale)
+		if err != nil {
 			return fmt.Errorf("avi: stream %d: %w", i, err)
+		}
+		if delta != 0 {
+			r.diagnostic("pcm_duration", -1, i, fmt.Sprintf("PCM duration differs from video by %+d samples at %d Hz", delta, r.l.pcm[i].rate))
 		}
 	}
 	if r.haveDML {

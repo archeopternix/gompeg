@@ -60,7 +60,9 @@ The default `Auto` mode writes classic AVI and promotes to OpenDML on rollover;
 required to finalize headers and indexes. It does not close or flush `dst`.
 
 `avi.PCMRange` maps frame selections to consistent sample boundaries after source
-inspection. Select complete DV frames and PCM sample blocks, preserving order;
+inspection. A PCM duration difference of one sample or more is reported as
+`pcm_duration`. Up to one video frame is allowed. The final interval retains
+the actual PCM endpoint. Select complete DV frames and PCM sample blocks, preserving order;
 Type-2 separate audio is additional to the audio already embedded in native DV.
 `dv.InspectFrame(data)` checks one complete DV frame without changing its bytes.
 

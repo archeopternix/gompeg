@@ -314,7 +314,7 @@ func (w *Writer) Close() error {
 			return w.fail(fmt.Errorf("stream %d is empty", i))
 		}
 		if i != w.l.video {
-			if _, err := sampleRounding(int64(w.totals[w.l.video]), int64(n), w.l.pcm[i].rate, video.Rate, video.Scale); err != nil {
+			if _, _, err := pcmTiming(int64(w.totals[w.l.video]), int64(n), w.l.pcm[i].rate, video.Rate, video.Scale); err != nil {
 				return w.fail(fmt.Errorf("stream %d: %w", i, err))
 			}
 		}

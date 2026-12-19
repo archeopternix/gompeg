@@ -191,39 +191,61 @@ func sampleBoundary(frame int64, sampleRate, videoRate, videoScale uint32, round
 	return int64(q), nil
 }
 
-func sampleRounding(frames, samples int64, rate, videoRate, videoScale uint32) (int, error) {
+// pcmTiming returns the rounding direction for shared cuts and the signed
+// endpoint discrepancy in samples beyond ordinary sub-sample rounding.
+func pcmTiming(frames, samples int64, rate, videoRate, videoScale uint32) (int, int64, error) {
 	if frames <= 0 || samples <= 0 {
-		return 0, fmt.Errorf("empty video/audio interval")
+		return 0, 0, fmt.Errorf("empty video/audio interval")
 	}
-	for _, rounding := range []int{0, -1, 1} {
-		n, err := sampleBoundary(frames, rate, videoRate, videoScale, rounding)
-		if err != nil {
-			return 0, err
-		}
-		if samples == n {
-			return rounding, nil
-		}
+	nearest, err := sampleBoundary(frames, rate, videoRate, videoScale, 0)
+	if err != nil || samples == nearest {
+		return 0, 0, err
 	}
-	return 0, fmt.Errorf("audio/video duration differs by at least one sample")
+	// Round interior cuts toward the observed endpoint so rounding cannot
+	// increase the last clip's discrepancy beyond one video frame.
+	direction := 1
+	if samples < nearest {
+		direction = -1
+	}
+	n, err := sampleBoundary(frames, rate, videoRate, videoScale, direction)
+	if err != nil || samples == n {
+		return direction, 0, err
+	}
+	if direction > 0 && frames == math.MaxInt64 {
+		return 0, 0, fmt.Errorf("frame boundary overflow")
+	}
+	// Round the one-frame limit inward to enforce it even at NTSC rates.
+	limit, err := sampleBoundary(frames+int64(direction), rate, videoRate, videoScale, -direction)
+	if err != nil {
+		return 0, 0, err
+	}
+	if direction < 0 && samples < limit || direction > 0 && samples > limit {
+		return 0, 0, fmt.Errorf("audio/video duration differs by more than one video frame")
+	}
+	return direction, samples - nearest, nil
 }
 
 // PCMRange returns [startSample,endSample) for a frame selection. Source totals
-// must come from successful inspection. One rounding rule preserves both source
-// endpoints and shared adjacent boundaries. This helper does not validate media.
+// must come from successful inspection. Adjacent intervals share rounded cuts.
+// The last interval ends at the observed sample count. This helper does not validate media.
 func PCMRange(startFrame, endFrame, sourceFrames, sourceSamples int64, sampleRate, videoRate, videoScale uint32) (startSample, endSample int64, err error) {
 	if startFrame < 0 || endFrame <= startFrame || endFrame > sourceFrames {
 		return 0, 0, fmt.Errorf("avi: invalid frame interval")
 	}
-	rounding, err := sampleRounding(sourceFrames, sourceSamples, sampleRate, videoRate, videoScale)
+	rounding, _, err := pcmTiming(sourceFrames, sourceSamples, sampleRate, videoRate, videoScale)
 	if err != nil {
 		return 0, 0, fmt.Errorf("avi: %w", err)
 	}
 	startSample, err = sampleBoundary(startFrame, sampleRate, videoRate, videoScale, rounding)
-	if err == nil {
+	endSample = sourceSamples
+	if err == nil && endFrame != sourceFrames {
 		endSample, err = sampleBoundary(endFrame, sampleRate, videoRate, videoScale, rounding)
 	}
 	if err != nil {
 		return 0, 0, fmt.Errorf("avi: %w", err)
+	}
+	if endSample <= startSample || endSample > sourceSamples {
+		return 0, 0, fmt.Errorf("avi: empty or out-of-range PCM interval")
 	}
 	return startSample, endSample, nil
 }

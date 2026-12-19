@@ -31,8 +31,9 @@
 // Inspection.Complete becomes true only after successful EOF and final checks.
 // Observed counts come from traversal, not optional indexes or declared lengths.
 // Main/video declared-count disagreements are diagnostic. Separate PCM sample
-// totals must match their declared lengths and video duration must agree to
-// strictly less than one sample in every audio stream. Missing VAUX confirmation,
+// totals must match their declared lengths. A difference of at least one sample
+// from video duration produces a pcm_duration diagnostic for that stream.
+// Differences over one video frame are fatal. Missing VAUX confirmation,
 // malformed boundaries, incomplete frames, unsupported media and contradictory
 // formats are terminal errors. Truncation wraps io.ErrUnexpectedEOF and source
 // failures retain their cause. Earlier valid packets do not prove a valid tail.
@@ -81,7 +82,7 @@
 //
 // Close finishes indexes, patches sizes/counts and verifies that every stream
 // contains media, DV has source confirmation and separate audio durations agree
-// to less than one sample. Nonzero stream starts/preroll are unsupported for
+// to within one video frame. Nonzero stream starts/preroll are unsupported for
 // writing. Close must succeed before output is structurally complete; it is
 // idempotent and retains terminal errors. Failure can follow earlier output and
 // leaves cleanup to the caller. BytesWritten includes physical patches/partial
@@ -89,11 +90,12 @@
 // become io.ErrShortWrite and failed seeks/writes preserve their cause.
 //
 // PCMRange maps selected frame intervals to sample intervals using checked
-// integer arithmetic. Source totals must be successfully inspected. A single
-// rounding rule (nearest with ties upward, otherwise floor or ceiling) preserves
-// source endpoints and shared adjacent boundaries without duplicating/dropping
-// samples. Inconsistent totals are rejected. It neither proves source identity
-// nor authorizes a cut from arbitrary counts supplied by a caller.
+// integer arithmetic. Source totals must be successfully inspected. Shared
+// boundaries follow nominal video timing. Only the final interval absorbs
+// any endpoint discrepancy, preserving all samples without resampling.
+// This assumes a common start and cannot locate gaps in the recording.
+// PCMRange neither proves source identity nor authorizes a cut from
+// arbitrary counts supplied by a caller.
 //
 // # Memory, lifetime and limits
 //
